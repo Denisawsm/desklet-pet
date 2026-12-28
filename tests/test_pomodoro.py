@@ -8,12 +8,14 @@ from desklet_pet.features.pomodoro import (
     DEFAULT_SHORT_BREAK_MIN,
     DEFAULT_WORK_MIN,
     PHASE_LONG_BREAK,
+    PHASE_PAUSED,
     PHASE_SHORT_BREAK,
     PHASE_STOPPED,
     PHASE_WORK,
     PomodoroEngine,
     SIGNAL_RESTING,
     SIGNAL_WORKING,
+    format_badge,
 )
 
 
@@ -168,6 +170,43 @@ class TestPomodoro(unittest.TestCase):
         self.assertEqual(engine.phase, PHASE_SHORT_BREAK)
         # A fresh break: a full minute remains (not ~1s of leftover math).
         self.assertEqual(engine.remaining(60_000.0), 60_000.0)
+
+    # ------------------------------------------------------------------ format_badge
+    def test_format_badge_stopped_returns_none(self):
+        self.assertIsNone(format_badge(self.engine, 0.0))
+
+    def test_format_badge_mmss(self):
+        self.engine.start(0.0)
+        self.assertEqual(format_badge(self.engine, 0.0), "00:06")
+        self.assertEqual(format_badge(self.engine, 3000.0), "00:03")
+
+    def test_format_badge_minutes_and_seconds(self):
+        engine = PomodoroEngine(0.0, work_min=25.0)
+        engine.start(0.0)
+        self.assertEqual(format_badge(engine, 61000.0), "23:59")
+
+    def test_format_badge_rounds_half_up(self):
+        engine = PomodoroEngine(0.0, work_min=1.0)
+        engine.start(0.0)
+        # 500 ms remaining -> 0.5 s -> rounds up to 1 second -> 00:01
+        self.assertEqual(format_badge(engine, 59500.0), "00:01")
+        # 499 ms remaining -> 0.499 s -> rounds down -> 00:00
+        self.assertEqual(format_badge(engine, 59501.0), "00:00")
+
+    def test_format_badge_zero_is_00_00(self):
+        self.engine.start(0.0)
+        self.engine.tick(6000.0)  # work expires -> short break (3 s)
+        # Short break fully elapsed but not yet ticked: shows 00:00.
+        self.assertEqual(format_badge(self.engine, 9000.0), "00:00")
+        self.engine.tick(9000.0)  # short break expires -> work (6 s)
+        self.assertEqual(format_badge(self.engine, 9000.0), "00:06")
+
+    def test_format_badge_paused_mark(self):
+        self.engine.start(0.0)
+        self.engine.pause(3000.0)
+        self.assertEqual(format_badge(self.engine, 3000.0), "II 00:03")
+        # Paused: remaining does not keep changing.
+        self.assertEqual(format_badge(self.engine, 100000.0), "II 00:03")
 
 
 if __name__ == "__main__":

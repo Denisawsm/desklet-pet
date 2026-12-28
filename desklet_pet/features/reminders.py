@@ -105,6 +105,12 @@ class ReminderScheduler:
         self._next_due[name] = float(now_ms) + float(minutes) * 60_000.0
         return True
 
+    def set_intervals(self, intervals_minutes: dict[str, float]) -> None:
+        """Update reminder intervals (minutes) without rescheduling due times."""
+        for name, minutes in intervals_minutes.items():
+            if name in self._intervals:
+                self._intervals[name] = float(minutes) * 60_000.0
+
     # ------------------------------------------------------------------- persistence
     def state(self) -> dict[str, object]:
         """JSON-serialisable snapshot (schema_version + absolute due times)."""

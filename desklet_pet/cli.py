@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     from desklet_pet.menu_surface import MenuSurface
     from desklet_pet.settings import Settings
     from desklet_pet.shell import FoxWindow
+    from desklet_pet.features.wellness import CATEGORIES, WellnessTracker
 
     class DeskletPetApplication(Gtk.Application):
         def __init__(self) -> None:
@@ -53,7 +54,12 @@ def main(argv: list[str] | None = None) -> int:
         def do_startup(self) -> None:
             Gtk.Application.do_startup(self)
             self._window = FoxWindow(self.settings)
-            self._menu = MenuSurface(self.settings, self._window)
+            self._menu = MenuSurface(
+                self.settings,
+                self._window,
+                on_settings=self._open_settings_menu,
+                on_quit=self._quit_app_menu,
+            )
             self._window.on_menu_toggle = self._menu.toggle
 
         def do_command_line(self, command_line: Gio.CommandLine) -> int:
@@ -122,11 +128,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 0
             if subcommand == "reload":
-                self.settings = Settings()
-                self._window.apply_settings(self.settings)
-                if self._menu is not None:
-                    self._menu.settings = self.settings
+                self._apply_settings(Settings())
                 return 0
+            if subcommand == "settings":
+                return self._settings_route(command_line)
             if subcommand == "quit":
                 if self._menu is not None:
                     self._menu.hide()
@@ -139,6 +144,10 @@ def main(argv: list[str] | None = None) -> int:
                 return self._pomo_route(rest, command_line)
             if subcommand == "remind":
                 return self._remind_route(rest, command_line)
+            if subcommand == "todo":
+                return self._todo_route(rest, command_line)
+            if subcommand == "wellness":
+                return self._wellness_route(rest, command_line)
 
             command_line.printerr_literal(
                 f"desklet-pet: unknown subcommand '{subcommand}'\n"
@@ -269,6 +278,149 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             store.save(scheduler.state())
             command_line.print_literal(f"desklet-pet: reminder '{name}' {verb}ed\n")
+            return 0
+
+        # ------------------------------------------------------------------ settings (M5 GUI)
+        def _apply_settings(self, settings: Settings) -> None:
+            self.settings = settings
+            if self._window is not None:
+                self._window.apply_settings(settings)
+            if self._menu is not None:
+                self._menu.settings = settings
+
+        def _open_settings_menu(self) -> None:
+            from desklet_pet.settings_window import SettingsWindow
+
+            SettingsWindow.open(self, self.settings, self._apply_settings)
+
+        def _quit_app_menu(self) -> None:
+            if self._menu is not None:
+                self._menu.hide()
+            if self._held:
+                self.release()
+                self._held = False
+            self.quit()
+
+        def _settings_route(self, command_line) -> int:
+            from desklet_pet.settings_window import SettingsWindow
+
+            SettingsWindow.open(self, self.settings, self._apply_settings)
+            return 0
+
+        # ------------------------------------------------------------------ todo (M5 CLI)
+        def _todo_route(self, rest: list[str], command_line) -> int:
+            assert self._window is not None
+            store = self._window._todo
+            now_ms = time.time() * 1000.0
+            if not rest or rest[0] == "list":
+                lines = ["desklet-pet: todo:"]
+                for item in store.list():
+                    mark = "x" if item.done else " "
+                    due = f" (due {item.due})" if item.due else ""
+                    lines.append(f"  [{mark}] {item.id}: {item.text}{due}")
+                command_line.print_literal("\n".join(lines) + "\n")
+                return 0
+            verb = rest[0]
+            if verb == "add":
+                if len(rest) < 2:
+                    command_line.printerr_literal(
+                        "desklet-pet: usage: desklet-pet todo add <text> [--due YYYY-MM-DD]\n"
+                    )
+                    return 2
+                positionals, flags = self._parse_flags(rest[1:])
+                text = " ".join(positionals)
+                if not text:
+                    command_line.printerr_literal(
+                        "desklet-pet: todo add requires a non-empty text\n"
+                    )
+                    return 2
+                item = store.add(text, due=flags.get("due"), now_ms=now_ms)
+                command_line.print_literal(f"desklet-pet: todo #{item.id} added\n")
+                return 0
+            if verb in ("done", "toggle", "check"):
+                if len(rest) < 2:
+                    command_line.printerr_literal(
+                        "desklet-pet: usage: desklet-pet todo done <id>\n"
+                    )
+                    return 2
+                try:
+                    item_id = int(rest[1])
+                except ValueError as exc:
+                    command_line.printerr_literal(f"desklet-pet: invalid id: {exc}\n")
+                    return 2
+                newly_done = store.toggle(item_id, now_ms)
+                if newly_done is None:
+                    command_line.printerr_literal(
+                        f"desklet-pet: unknown todo #{item_id}\n"
+                    )
+                    return 2
+                command_line.print_literal(
+                    f"desklet-pet: todo #{item_id} {'done' if newly_done else 'reopened'}\n"
+                )
+                if newly_done:
+                    # Completing a task triggers a non-forced happy reaction:
+                    # ignored by the behavior engine while sleep_forced.
+                    mono_ms = time.monotonic() * 1000.0
+                    new_state = self._window._behavior.on_pet(mono_ms)
+                    if new_state is not None:
+                        self._window.set_state(new_state)
+                return 0
+            if verb == "rm":
+                if len(rest) < 2:
+                    command_line.printerr_literal(
+                        "desklet-pet: usage: desklet-pet todo rm <id>\n"
+                    )
+                    return 2
+                try:
+                    item_id = int(rest[1])
+                except ValueError as exc:
+                    command_line.printerr_literal(f"desklet-pet: invalid id: {exc}\n")
+                    return 2
+                ok = store.delete(item_id)
+                if not ok:
+                    command_line.printerr_literal(
+                        f"desklet-pet: unknown todo #{item_id}\n"
+                    )
+                    return 2
+                command_line.print_literal(f"desklet-pet: todo #{item_id} removed\n")
+                return 0
+            command_line.printerr_literal(
+                f"desklet-pet: unknown todo verb '{verb}'\n"
+            )
+            return 2
+
+        # ------------------------------------------------------------------ wellness (M5 CLI)
+        def _wellness_route(self, rest: list[str], command_line) -> int:
+            assert self._window is not None
+            wellness = self._window._wellness
+            now_ms = time.time() * 1000.0
+            if not rest or rest[0] == "status":
+                status = wellness.status()
+                lines = ["desklet-pet: wellness:", f"  score: {status['score']:.0f}"]
+                for name in CATEGORIES:
+                    lines.append(
+                        f"  {name}: streak {status['streaks'].get(name, 0)}"
+                    )
+                command_line.print_literal("\n".join(lines) + "\n")
+                return 0
+            name = rest[0]
+            if name not in CATEGORIES:
+                command_line.printerr_literal(
+                    f"desklet-pet: usage: desklet-pet wellness [status|{'|'.join(CATEGORIES)}]\n"
+                )
+                return 2
+            ok = wellness.check_in(name, now_ms)
+            if not ok:
+                command_line.printerr_literal(
+                    f"desklet-pet: unknown wellness category '{name}'\n"
+                )
+                return 2
+            self._window._reminders.ack(name, now_ms)
+            self._window._reminder_store.save(self._window._reminders.state())
+            self._window._wellness_store.save(wellness.state())
+            command_line.print_literal(
+                f"desklet-pet: wellness {name} checked in (score {wellness.score:.0f})\n"
+            )
             return 0
 
     app = DeskletPetApplication()

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import cairo  # pycairo -- NOT gi.repository.cairo
 import logging
+import math
 import os
 import time
 
@@ -42,9 +43,12 @@ from desklet_pet.features.pomodoro import (
     PomodoroEngine,
     SIGNAL_RESTING,
     SIGNAL_WORKING,
+    format_badge,
 )
 from desklet_pet.features.reminders import ReminderScheduler
 from desklet_pet.features.persistence import FeatureStore
+from desklet_pet.features.todo import TodoStore
+from desklet_pet.features.wellness import CATEGORIES, DEFAULT_SCORE, WellnessTracker
 from desklet_pet.settings import Settings, state_path
 from desklet_pet.sprite import Sprite, load_manifest
 
@@ -63,6 +67,13 @@ logger = logging.getLogger(__name__)
 
 # Throttle margin updates during a drag to ~60 fps.
 _DRAG_THROTTLE_MS = 16
+
+# Pomodoro badge (M5): the pill strip height / font size / padding scale with
+# ``scale`` so the badge stays legible from 1x to 4x.
+POMO_BADGE_PHASES = (PHASE_WORK, PHASE_SHORT_BREAK, PHASE_LONG_BREAK, PHASE_PAUSED)
+POMO_STRIP_BASE_H = 20      # strip height at scale 1 (px)
+POMO_BADGE_PAD_X_BASE = 10  # horizontal padding at scale 1 (px)
+POMO_BADGE_FONT_BASE = 11   # monospace font size at scale 1 (pt)
 
 # Anchor preset -> layer-shell edges anchored to the output edge.
 ANCHOR_PRESETS: dict[str, tuple] = {
@@ -134,7 +145,16 @@ class FoxWindow:
 
         base_size = settings.get("base_size", [32, 32])
         scale = int(settings.get("scale", 3))
-        self._size = (int(base_size[0]) * scale, int(base_size[1]) * scale)
+        self._show_pomo_timer = bool(settings.get("show_pomo_timer", True))
+        self._pomo_visible = False
+        self._pomo_badge_cache: tuple | None = None  # (phase, badge_text, visible)
+        self._pomo_strip_h = 0
+        # The drawing area reserves a badge strip when the Pomodoro timer is
+        # visible; reserved space does not move the fox on its anchor.
+        self._size = (
+            int(base_size[0]) * scale,
+            int(base_size[1]) * scale + self._pomo_strip_h,
+        )
 
         self.drawing_area = Gtk.DrawingArea()
         self.drawing_area.set_size_request(*self._size)
@@ -209,6 +229,29 @@ class FoxWindow:
         )
         self._reminders.load_state(self._reminder_store.load(), _m4_now_ms)
 
+        # M5: wellness + todo (wall-clock epoch ms, like reminders).
+        _wt_now_ms = time.time() * 1000.0
+        self._wellness = WellnessTracker(_wt_now_ms)
+        self._wellness_store = FeatureStore(
+            state_path("wellness.json"),
+            default={
+                "score": DEFAULT_SCORE,
+                "streaks": {name: 0 for name in CATEGORIES},
+                "last_checkin": {
+                    name: None for name in CATEGORIES
+                },
+                "last_decay_ms": _wt_now_ms,
+            },
+            schema_version=1,
+        )
+        self._wellness.load_state(self._wellness_store.load(), _wt_now_ms)
+        self._todo_store = FeatureStore(
+            state_path("todos.json"),
+            default={"items": [], "next_id": 1},
+            schema_version=1,
+        )
+        self._todo = TodoStore(self._todo_store)
+
     # ---------------------------------------------------------------- geometry
     def _monitor_rect(self) -> tuple[int, int, int, int]:
         """(x, y, w, h) of the monitor the fox should be placed on."""
@@ -247,6 +290,26 @@ class FoxWindow:
         for edge in _ALL_EDGES:
             value = self._margin_for_edge(edge) if edge in edges else 0
             GtkLayerShell.set_margin(self.window, edge, int(value))
+
+    def _recompute_geometry(self) -> None:
+        """Resize the drawing area to reserve the Pomodoro badge strip.
+
+        The strip sits above the sprite on ``bottom-*`` anchors and below it
+        on ``top-*`` anchors, so growing/shrinking the window never moves the
+        fox on its anchor. Only resizes when the visible strip height changes.
+        """
+        base = self.settings.get("base_size", [32, 32])
+        scale = max(self._scale, 1)
+        sprite_w = int(base[0]) * scale
+        sprite_h = int(base[1]) * scale
+        strip_h = (
+            int(POMO_STRIP_BASE_H * scale) if self._pomo_visible else 0
+        )
+        self._pomo_strip_h = strip_h
+        self._size = (sprite_w, sprite_h + strip_h)
+        self.drawing_area.set_size_request(*self._size)
+        if self._visible:
+            self.window.resize(*self._size)
 
     # ------------------------------------------------------------------ show
     def show(self) -> None:
@@ -330,17 +393,40 @@ class FoxWindow:
                 if new_state is not None and self._animator.set_state(new_state, now_ms):
                     changed = True
             self._last_pomo_phase = phase
+        # --- M5: visible Pomodoro badge (cached; redraw only on change).
+        if self._pomodoro is not None:
+            phase = self._pomodoro.phase
+            sleeping = self._behavior is not None and self._behavior.sleep_forced
+            visible = (
+                phase in POMO_BADGE_PHASES
+                and not sleeping
+                and self._show_pomo_timer
+            )
+            text = format_badge(self._pomodoro, now_ms) if visible else None
+            badge_key = (phase, text, visible)
+            if badge_key != self._pomo_badge_cache:
+                was_visible = (
+                    self._pomo_badge_cache[2] if self._pomo_badge_cache else False
+                )
+                self._pomo_badge_cache = badge_key
+                if visible != was_visible:
+                    self._pomo_visible = visible
+                    self._recompute_geometry()
+                changed = True
         # --- M4: reminders / wellness check-ins (quiet while locked/paused).
         # Reminders run on wall-clock epoch ms (see __init__), independent of
         # the monotonic clock used by the animator, behavior and pomodoro.
+        wall_ms = time.time() * 1000.0
         if self._reminders is not None:
-            wall_ms = time.time() * 1000.0
             sleeping = self._behavior is not None and self._behavior.sleep_forced
             self._reminders.set_quiet(
                 sleeping or self._pomodoro.phase == "paused", wall_ms
             )
             for name in self._reminders.tick(wall_ms):
                 self._notify_reminder(name)
+        # --- M5: wellness score decay (wall clock; keeps the menu label current).
+        if self._wellness is not None:
+            self._wellness.decay(wall_ms)
         if self._animator.advance(now_ms):
             changed = True
         if changed:
@@ -365,15 +451,26 @@ class FoxWindow:
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
+        base = self.settings.get("base_size", [32, 32])
+        sprite_h = int(base[1]) * self._scale
+        # The badge strip sits above the sprite on ``bottom-*`` anchors and
+        # below it on ``top-*`` anchors so it never overlaps the fox's ears,
+        # paws or sleep ``Z``s and never moves the fox on its anchor.
+        is_bottom = GtkLayerShell.Edge.BOTTOM in self._preset_edges()
         drawn = False
         if self._animator is not None and self._sprite is not None:
             state = self._animator.current_state or "idle"
+            sprite_y = self._pomo_strip_h if (self._pomo_visible and is_bottom) else 0
             drawn = self._sprite.draw(
-                cr, state, self._animator.current_frame, 0, 0
+                cr, state, self._animator.current_frame, 0, sprite_y
             )
         # Fall back to the M1 placeholder when the sprite is unavailable.
         if not drawn:
             self._draw_placeholder(cr, width, height)
+        # --- M5: visible Pomodoro countdown pill badge.
+        if self._pomo_visible and self._pomo_badge_cache is not None:
+            badge_y = 0.0 if is_bottom else float(sprite_h)
+            self._draw_pomo_badge(cr, width, badge_y)
         return False
 
     def toggle_visibility(self) -> None:
@@ -385,24 +482,50 @@ class FoxWindow:
     # ------------------------------------------------------------- settings
     def apply_settings(self, settings: Settings) -> None:
         self.settings = settings
-        base_size = settings.get("base_size", [32, 32])
-        scale = int(settings.get("scale", 3))
-        self._size = (int(base_size[0]) * scale, int(base_size[1]) * scale)
+        self._scale = int(settings.get("scale", 3))
+        self._show_pomo_timer = bool(settings.get("show_pomo_timer", True))
+        self._recompute_geometry()
         self._apply_anchors()
         self._apply_margins()
         GtkLayerShell.set_exclusive_zone(
             self.window, int(settings.get("exclusive_zone", 0))
         )
-        self.window.resize(*self._size)
-        self.drawing_area.set_size_request(*self._size)
         self.drawing_area.queue_draw()
         self.apply_click_through(bool(settings.get("click_through", False)))
         # Re-scale sprites when the integer scale changes (M2).
-        self._scale = scale
         if self._sprite is not None:
-            self._sprite.reload(scale)
-        if self._visible:
-            self.window.resize(*self._size)
+            self._sprite.reload(self._scale)
+        # Live visibility toggle (General tab "Fox visible").
+        want_visible = bool(settings.get("visible", True))
+        if want_visible and not self._visible:
+            self.show()
+        elif not want_visible and self._visible:
+            self.hide()
+        # --- behavior config (autonomous sleep / sleep-after sensitivity).
+        self._behavior._sleep_enabled = bool(settings.get("autonomous_sleep", True))
+        self._behavior._sleep_after_ms = (
+            float(settings.get("sleep_after_min", 1.0)) * 60_000.0
+        )
+        # --- Pomodoro defaults (kept as defaults so reset() honors them).
+        pomo = settings.get("pomodoro") or {}
+        self._pomodoro.work_min = float(pomo.get("work_min", 25.0))
+        self._pomodoro.short_break_min = float(pomo.get("short_break_min", 5.0))
+        self._pomodoro.long_break_min = float(pomo.get("long_break_min", 15.0))
+        self._pomodoro.long_break_every = max(0, int(pomo.get("long_break_every", 4)))
+        self._pomodoro._default_work_min = self._pomodoro.work_min
+        self._pomodoro._default_short_break_min = self._pomodoro.short_break_min
+        self._pomodoro._default_long_break_min = self._pomodoro.long_break_min
+        self._pomodoro._default_long_break_every = self._pomodoro.long_break_every
+        # --- reminder intervals.
+        rem = settings.get("reminders") or {}
+        if self._reminders is not None:
+            self._reminders.set_intervals(
+                {
+                    "water": float(rem.get("water_min", 30.0)),
+                    "eyes": float(rem.get("eyes_min", 20.0)),
+                    "stretch": float(rem.get("stretch_min", 60.0)),
+                }
+            )
 
     def set_state(self, name: str) -> bool:
         """Switch the live animation state (used by the ``state`` CLI subcommand)."""
@@ -475,9 +598,95 @@ class FoxWindow:
         cr.line_to(width - 2, frame)
         cr.stroke()
 
+    # -------------------------------------------------------------------- Pomodoro badge
+    def _draw_pomo_badge(self, cr, width: int, badge_y: float) -> None:
+        """Draw the compact Pomodoro countdown pill badge (MM:SS).
+
+        Rounded dark translucent pill with crisp monospace text and a subtle
+        phase accent: warm for work, green/teal for breaks, dimmed when
+        paused.
+        """
+        phase, text, _visible = self._pomo_badge_cache
+        scale = max(self._scale, 1)
+        pill_h = float(self._pomo_strip_h)
+        pad_x = float(POMO_BADGE_PAD_X_BASE * scale)
+        font_size = POMO_BADGE_FONT_BASE * scale
+
+        cr.select_font_face(
+            "monospace", cairo.FontSlant.NORMAL, cairo.FontWeight.BOLD
+        )
+        cr.set_font_size(font_size)
+        (
+            x_bearing,
+            y_bearing,
+            t_w,
+            t_h,
+            _x_advance,
+            _y_advance,
+        ) = cr.text_extents(text)
+        _, _, w_max, _, _, _ = cr.text_extents(
+            "25:00"
+        )  # never clip the longest label
+        pill_w = max(t_w, w_max) + 2.0 * pad_x
+
+        bx = (width - pill_w) / 2.0
+        by = float(badge_y)
+        r = pill_h / 2.0
+
+        # Phase accent: warm for work, green/teal for breaks, dimmed when paused.
+        if phase == PHASE_WORK:
+            accent = (1.00, 0.60, 0.05)
+            text_alpha = 0.95
+        elif phase == PHASE_SHORT_BREAK:
+            accent = (0.20, 0.85, 0.50)
+            text_alpha = 0.95
+        elif phase == PHASE_LONG_BREAK:
+            accent = (0.20, 0.75, 0.85)
+            text_alpha = 0.95
+        else:  # PHASE_PAUSED
+            accent = (0.50, 0.50, 0.55)
+            text_alpha = 0.50
+
+        cr.save()
+        cr.translate(bx, by)
+        # Rounded pill: dark translucent fill with a thin phase-accent stroke.
+        cr.move_to(r, 0.0)
+        cr.line_to(pill_w - r, 0.0)
+        cr.arc(pill_w - r, r, r, -math.pi / 2, 0.0)
+        cr.line_to(pill_w, pill_h - r)
+        cr.arc(pill_w - r, pill_h - r, r, 0.0, math.pi / 2)
+        cr.line_to(r, pill_h)
+        cr.arc(r, pill_h - r, r, math.pi / 2, math.pi)
+        cr.line_to(0.0, r)
+        cr.arc(r, r, r, math.pi, 3.0 * math.pi / 2)
+        cr.close_path()
+        cr.set_source_rgba(0.12, 0.12, 0.16, 0.82)
+        cr.fill_preserve()
+        accent_alpha = 0.85 if phase != PHASE_PAUSED else 0.45
+        cr.set_source_rgba(accent[0], accent[1], accent[2], accent_alpha)
+        cr.set_line_width(1.5 * scale)
+        cr.stroke()
+
+        # Crisp monospace MM:SS text, centered in the pill.
+        cr.set_source_rgba(0.95, 0.95, 1.0, text_alpha)
+        cr.move_to(
+            (pill_w - t_w) / 2.0 - x_bearing,
+            pill_h / 2.0 - y_bearing - t_h / 2.0,
+        )
+        cr.show_text(text)
+        cr.restore()
+
     # -------------------------------------------------------------------- drag
     def _on_button_press(self, area, event) -> bool:
-        if self._click_through or event.button != 1:
+        if self._click_through:
+            return False
+        if event.button == 3:
+            if event.type == Gdk.EventType.BUTTON_PRESS:
+                cb = getattr(self, "on_menu_toggle", None)
+                if callable(cb):
+                    cb()
+            return True
+        if event.button != 1:
             return False
         self._dragging = True
         self._drag_start_root = (int(event.x_root), int(event.y_root))

@@ -1,0 +1,32 @@
+-- desklet-pet Hyprland Lua snippet (M6).
+--
+-- Copy the bindings and the layer rule below into ~/.config/hypr/hyprland.lua
+-- (or your hyprland config) and reload Hyprland (SUPER + R / `hyprctl reload`).
+--
+-- Autostart is handled exactly ONE way: the systemd user unit installed by
+-- scripts/install.sh (~/.config/systemd/user/desklet-pet.service, wanted by
+-- graphical-session.target). Do NOT also bind "desklet-pet toggle" to
+-- hyprland.start -- that starts the pet a second time.
+
+-- Recoverable without a terminal: opens the quick menu even when click-through
+-- is on (the fox ignores clicks, so the right-click menu cannot be used then).
+hl.bind("SUPER + F12", hl.dsp.exec_cmd("desklet-pet menu"))
+
+-- Toggle click-through on the fox surface (pointer input on/off).
+hl.bind("SUPER + SHIFT + F12", hl.dsp.exec_cmd("desklet-pet click-through"))
+
+-- Layer rule for the fox surface: namespace matches the fox surface only
+-- (regex anchored -- never matches the "desklet-pet-menu" surface), with
+-- crisp placement and no popup animations.
+hl.layer_rule({
+    name = "desklet-pet",
+    match = { namespace = "^desklet-pet$" },
+    no_anim = true,
+})
+
+-- Optional idle/sleep hooks (see examples/hypridle.conf.snippet):
+--   listener = {
+--       timeout = 300,
+--       on-timeout = "desklet-pet state sleep",
+--       on-resume = "desklet-pet state wake",
+--   }

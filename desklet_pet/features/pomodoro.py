@@ -248,3 +248,29 @@ class PomodoroEngine:
 
     def _start_work(self, now_ms: float) -> str | None:
         return self._start_phase(PHASE_WORK, now_ms)
+
+
+# ------------------------------------------------------------------ badge helper
+
+_PHASE_LABELS = {
+    PHASE_WORK: "work",
+    PHASE_SHORT_BREAK: "short break",
+    PHASE_LONG_BREAK: "long break",
+    PHASE_PAUSED: "paused",
+}
+
+
+def format_badge(engine: PomodoroEngine, now_ms: float) -> str | None:
+    """Render the Pomodoro countdown pill text.
+
+    Returns ``MM:SS`` (with an ``II `` pause mark when paused) or ``None``
+    when the timer is stopped. Seconds are rounded half up.
+    """
+    if engine.phase == PHASE_STOPPED:
+        return None
+    total_seconds = int(engine.remaining(now_ms) / 1000.0 + 0.5)
+    minutes, seconds = divmod(total_seconds, 60)
+    text = f"{minutes:02d}:{seconds:02d}"
+    if engine.phase == PHASE_PAUSED:
+        return f"II {text}"
+    return text
