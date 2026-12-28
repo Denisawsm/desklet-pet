@@ -1,0 +1,78 @@
+{
+  "base_size": [
+    32,
+    32
+  ],
+  "scale": 3,
+  "states": {
+    "idle": {
+      "sheet": "fox.png",
+      "row": 0,
+      "frames": 6,
+      "durations": [
+        320,
+        260,
+        100,
+        110,
+        280,
+        260
+      ],
+      "loop": true,
+      "next": "idle"
+    },
+    "sleep": {
+      "sheet": "fox.png",
+      "row": 1,
+      "frames": 4,
+      "durations": [
+        480,
+        480,
+        480,
+        480
+      ],
+      "loop": true,
+      "next": "sleep"
+    },
+    "happy": {
+      "sheet": "fox.png",
+      "row": 2,
+      "frames": 6,
+      "durations": [
+        110,
+        130,
+        180,
+        130,
+        110,
+        220
+      ],
+      "loop": false,
+      "next": "idle"
+    },
+    "working": {
+      "sheet": "fox.png",
+      "row": 3,
+      "frames": 4,
+      "durations": [
+        240,
+        240,
+        240,
+        240
+      ],
+      "loop": true,
+      "next": "working"
+    },
+    "resting": {
+      "sheet": "fox.png",
+      "row": 4,
+      "frames": 4,
+      "durations": [
+        420,
+        420,
+        420,
+        420
+      ],
+      "loop": true,
+      "next": "resting"
+    }
+  }
+}

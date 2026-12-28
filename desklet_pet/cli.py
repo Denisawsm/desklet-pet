@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
+import time
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -10,8 +13,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # Offline subcommand — handled before importing GTK / GI.
     if len(args) > 1 and args[1] == "pack-sprites":
-        print("desklet-pet: 'pack-sprites' arrives in M2 (scripts/pack_sprites.py)")
-        return 0
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = os.path.join(repo_root, "scripts", "pack_sprites.py")
+        spec = importlib.util.spec_from_file_location("pack_sprites", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.main(args[2:])
 
     import gi
 
@@ -90,12 +97,29 @@ def main(argv: list[str] | None = None) -> int:
                     self._menu.toggle()
                 return 0
             if subcommand == "state":
-                if not rest or rest[0] not in ("sleep", "wake"):
+                valid = ("sleep", "wake", "idle", "happy", "working", "resting", "auto")
+                if not rest or rest[0] not in valid:
                     command_line.printerr_literal(
-                        "desklet-pet: usage: desklet-pet state <sleep|wake>\n"
+                        f"desklet-pet: usage: desklet-pet state <{'|'.join(valid)}>\n"
                     )
                     return 2
-                command_line.print_literal(f"desklet-pet: state -> {rest[0]} (stub)\n")
+                assert self._window is not None
+                now_ms = time.monotonic() * 1000.0
+                requested = rest[0]
+                if requested == "sleep":
+                    new_state = self._window._behavior.set_sleep(True, now_ms)
+                elif requested == "wake":
+                    new_state = self._window._behavior.set_sleep(False, now_ms)
+                elif requested == "auto":
+                    # Clear manual override so autonomous behavior resumes.
+                    new_state = self._window._behavior.set_override(None, now_ms)
+                else:
+                    new_state = self._window._behavior.set_override(requested, now_ms)
+                if new_state is not None:
+                    self._window.set_state(new_state)
+                command_line.print_literal(
+                    f"desklet-pet: state -> {new_state or requested}\n"
+                )
                 return 0
             if subcommand == "reload":
                 self.settings = Settings()
@@ -111,11 +135,141 @@ def main(argv: list[str] | None = None) -> int:
                     self._held = False
                 self.quit()
                 return 0
+            if subcommand == "pomo":
+                return self._pomo_route(rest, command_line)
+            if subcommand == "remind":
+                return self._remind_route(rest, command_line)
 
             command_line.printerr_literal(
                 f"desklet-pet: unknown subcommand '{subcommand}'\n"
             )
             return 1
+
+    # ------------------------------------------------------------------ pomo
+        @staticmethod
+        def _parse_flags(rest: list[str]) -> tuple[list[str], dict[str, str]]:
+            flags: dict[str, str] = {}
+            positionals: list[str] = []
+            i = 0
+            while i < len(rest):
+                token = rest[i]
+                if token.startswith("--"):
+                    key, _, value = token[2:].partition("=")
+                    if value:
+                        flags[key] = value
+                        i += 1
+                    elif i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+                        flags[key] = rest[i + 1]
+                        i += 2
+                    else:
+                        flags[key] = "true"
+                        i += 1
+                else:
+                    positionals.append(token)
+                    i += 1
+            return positionals, flags
+
+        def _pomo_route(self, rest: list[str], command_line) -> int:
+            assert self._window is not None
+            engine = self._window._pomodoro
+            now_ms = time.monotonic() * 1000.0
+            if not rest:
+                command_line.printerr_literal(
+                    "desklet-pet: usage: desklet-pet pomo <start|pause|resume|reset|skip|status>\n"
+                    "       desklet-pet pomo start [minutes] [--work-min N] [--short-break-min N]\n"
+                    "       [--long-break-min N] [--long-break-every N]\n"
+                )
+                return 2
+            verb = rest[0]
+            try:
+                if verb == "start":
+                    positionals, flags = self._parse_flags(rest[1:])
+                    kwargs: dict[str, float | int] = {}
+                    if positionals:
+                        kwargs["work_min"] = float(positionals[0])
+                    for flag, attr in (
+                        ("work-min", "work_min"),
+                        ("short-break-min", "short_break_min"),
+                        ("long-break-min", "long_break_min"),
+                    ):
+                        if flag in flags:
+                            kwargs[attr] = float(flags[flag])
+                    if "long-break-every" in flags:
+                        kwargs["long_break_every"] = int(flags["long-break-every"])
+                    engine.start(now_ms, **kwargs)
+                elif verb == "pause":
+                    engine.pause(now_ms)
+                elif verb == "resume":
+                    engine.resume(now_ms)
+                elif verb == "reset":
+                    engine.reset(now_ms)
+                elif verb == "skip":
+                    engine.skip(now_ms)
+                elif verb == "status":
+                    pass
+                else:
+                    command_line.printerr_literal(f"desklet-pet: unknown pomo verb '{verb}'\n")
+                    return 2
+            except (TypeError, ValueError) as exc:
+                command_line.printerr_literal(f"desklet-pet: invalid pomo arguments: {exc}\n")
+                return 2
+            command_line.print_literal(self._pomo_status_line(engine, now_ms) + "\n")
+            return 0
+
+        @staticmethod
+        def _pomo_status_line(engine, now_ms: float) -> str:
+            if engine.phase == "stopped":
+                return f"desklet-pet: pomo stopped (sessions={engine.sessions})"
+            minutes, seconds = divmod(int(engine.remaining(now_ms) // 1000), 60)
+            return (
+                f"desklet-pet: pomo {engine.phase} session={engine.sessions}"
+                f" remaining={minutes:02d}:{seconds:02d}"
+            )
+
+        # ------------------------------------------------------------------ remind
+        def _remind_route(self, rest: list[str], command_line) -> int:
+            assert self._window is not None
+            scheduler = self._window._reminders
+            store = self._window._reminder_store
+            now_ms = time.time() * 1000.0
+            if not rest:
+                lines = ["desklet-pet: reminders:"]
+                for name in scheduler.names():
+                    next_due = scheduler.next_due(name)
+                    if next_due is None:
+                        lines.append(f"  {name}: unconfigured")
+                        continue
+                    left = max(0.0, next_due - now_ms)
+                    minutes, seconds = divmod(int(left // 1000), 60)
+                    lines.append(f"  {name}: due in {minutes:02d}:{seconds:02d}")
+                command_line.print_literal("\n".join(lines) + "\n")
+                return 0
+            if len(rest) < 2:
+                command_line.printerr_literal(
+                    "desklet-pet: usage: desklet-pet remind <ack|snooze> <name> [minutes]\n"
+                )
+                return 2
+            verb, name = rest[0], rest[1]
+            if verb == "ack":
+                ok = scheduler.ack(name, now_ms)
+            elif verb == "snooze":
+                minutes = 5.0
+                if len(rest) >= 3:
+                    try:
+                        minutes = float(rest[2])
+                    except ValueError as exc:
+                        command_line.printerr_literal(f"desklet-pet: invalid minutes: {exc}\n")
+                        return 2
+                ok = scheduler.snooze(name, now_ms, minutes)
+            else:
+                command_line.printerr_literal(f"desklet-pet: unknown remind verb '{verb}'\n")
+                return 2
+            if not ok:
+                command_line.printerr_literal(f"desklet-pet: unknown reminder '{name}'\n")
+                return 2
+            store.save(scheduler.state())
+            command_line.print_literal(f"desklet-pet: reminder '{name}' {verb}ed\n")
+            return 0
 
     app = DeskletPetApplication()
     return app.run(args)

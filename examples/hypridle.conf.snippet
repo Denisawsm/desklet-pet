@@ -1,0 +1,29 @@
+# desklet-pet hypridle hooks (M3)
+#
+# Drop these commands into the appropriate listener block of
+# ~/.config/hypr/hypridle.conf, then reload hypridle (e.g. killall hypridle && hypridle &).
+#
+# Hypridle runs with a minimal environment: if the `desklet-pet` console script
+# is not on $PATH here, replace `desklet-pet` with the full command,
+# e.g. `python3 -m desklet_pet` (run from this repo) or
+# `/home/den/.local/bin/desklet-pet`.
+
+listener = {
+    timeout = 300,
+    on-timeout = "desklet-pet state sleep",
+    on-resume = "desklet-pet state wake",
+
+    # Optional: start the sleep animation a few seconds before the screen
+    # actually sleeps, and restore on wake.
+    # before-sleep-time = 5,
+    # before-sleep-cmd = "desklet-pet state sleep",
+    # after-sleep-cmd = "desklet-pet state wake",
+}
+
+# Full example listener with idle detection:
+#
+# listener = {
+#     timeout = 300
+#     on-timeout = "desklet-pet state sleep"
+#     on-resume = "desklet-pet state wake"
+# }

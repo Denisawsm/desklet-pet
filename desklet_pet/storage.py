@@ -46,7 +46,7 @@ def read_json(path: str | os.PathLike[str], default: T) -> Any:
         with open(path, "r", encoding="utf-8") as handle:
             return json.load(handle)
     except FileNotFoundError:
-        logger.warning("Settings not found at %s; using defaults", path)
+        logger.warning("State file not found at %s; using defaults", path)
         return default
     except (json.JSONDecodeError, OSError) as exc:
         logger.warning("Corrupt or unreadable JSON at %s (%s); using defaults", path, exc)
