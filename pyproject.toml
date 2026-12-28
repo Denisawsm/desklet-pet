@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desklet-pet"
+version = "0.1.0"
+description = "Pixelated black-fox desklet pet for Arch Linux + Hyprland (Wayland)"
+requires-python = ">=3.14"
+# Runtime dependencies are intentionally empty: they are provided by Arch
+# system packages (python-gobject, python-cairo, gtk-layer-shell). Do not pin
+# PyGObject/pycairo pip wheels here.
+dependencies = []
+
+[project.scripts]
+desklet-pet = "desklet_pet.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["desklet_pet*"]
