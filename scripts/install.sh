@@ -33,23 +33,26 @@ mkdir -p "$BIN_DIR" "$APPLICATIONS_DIR" "$SYSTEMD_USER_DIR"
 # -----------------------------------------------------------------------------
 # 1. desklet-pet onto $PATH
 # -----------------------------------------------------------------------------
+installed=0
 if python3 -m pip --version >/dev/null 2>&1; then
-    echo "[install] user editable install of $REPO_ROOT"
-    python3 -m pip install --user --no-build-isolation --no-deps -e "$REPO_ROOT"
-    echo "[install] desklet-pet console script installed ($BIN_DIR/desklet-pet)"
-    echo "[install]   entry point: pyproject.toml [project.scripts] desklet-pet = desklet_pet.cli:main"
-elif command -v pip >/dev/null 2>&1; then
-    echo "[install] user editable install of $REPO_ROOT"
-    pip install --user --no-build-isolation --no-deps "$REPO_ROOT"
-    echo "[install] desklet-pet console script installed ($BIN_DIR/desklet-pet)"
-    echo "[install]   entry point: pyproject.toml [project.scripts] desklet-pet = desklet_pet.cli:main"
-else
-    echo "[install] pip not found: writing $BIN_DIR/desklet-pet wrapper"
-    cat > "$BIN_DIR/desklet-pet" <<'EOF'
-#!/usr/bin/env bash
-# desklet-pet wrapper -- runs the pet from this repo (keep the repo in place).
-exec python3 -m desklet_pet "$@"
-EOF
+    echo "[install] trying user editable install of $REPO_ROOT"
+    if python3 -m pip install --user --no-build-isolation --no-deps -e "$REPO_ROOT"; then
+        installed=1
+        echo "[install] desklet-pet console script installed ($BIN_DIR/desklet-pet)"
+        echo "[install]   entry point: pyproject.toml [project.scripts] desklet-pet = desklet_pet.cli:main"
+    else
+        echo "[install] pip install failed (e.g. PEP 668); falling back to repo wrapper"
+    fi
+fi
+if [ "$installed" -eq 0 ]; then
+    echo "[install] writing $BIN_DIR/desklet-pet wrapper"
+    {
+        echo '#!/usr/bin/env bash'
+        echo '# desklet-pet wrapper -- runs the pet from this repo (keep the repo in place).'
+        printf 'export PYTHONPATH=%q' "$REPO_ROOT"
+        echo '"${PYTHONPATH:+:$PYTHONPATH}"'
+        echo 'exec python3 -m desklet_pet "$@"'
+    } > "$BIN_DIR/desklet-pet"
     chmod +x "$BIN_DIR/desklet-pet"
     echo "[install] wrote $BIN_DIR/desklet-pet"
 fi
@@ -62,7 +65,7 @@ cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Name=Desklet Pet
 Comment=Pixelated black-fox desklet pet for Hyprland / Wayland
-Exec=desklet-pet toggle
+Exec=$BIN_DIR/desklet-pet toggle
 Type=Application
 Categories=Utility;GTK;
 StartupNotify=false
@@ -83,7 +86,7 @@ Wants=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=desklet-pet run
+ExecStart=$BIN_DIR/desklet-pet run
 Restart=on-failure
 RestartSec=5
 # The fox surface never takes keyboard focus; safe to autostart with the session.
